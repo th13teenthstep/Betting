@@ -9,7 +9,8 @@ import {
 } from 'react-native';
 import { useRoute } from '@react-navigation/native';
 import type { RouteProp } from '@react-navigation/native';
-import type { AnalizStackParamList, FixtureOdds } from '../types/football';
+import type { AnalizStackParamList, FixtureOdds, HtFtFilter } from '../types/football';
+import HtFtFilterBar from '../components/HtFtFilterBar';
 import {
   filterSimilar,
   hasOpeningData,
@@ -24,7 +25,8 @@ import {
 import { rowToFixture } from '../db/matchesRepo';
 import { CURRENT_SEASON } from '../db/weekStatsRepo';
 import { fetchFixtureOdds } from '../services/analysisApi';
-import { describeApiError } from '../services/thestatsapi';
+import { describeApiError, retryTransient } from '../services/thestatsapi';
+import { trackBackgroundWork } from '../services/backgroundWork';
 import { computeStats, HTFT_ORDER } from '../utils/analysisStats';
 import ToleranceChips from '../components/ToleranceChips';
 import SeasonMultiSelect from '../components/SeasonMultiSelect';
@@ -131,10 +133,12 @@ export default function AnalizDetailScreen() {
   // Yaklasan maclarin oranlari (API) – sirayla, hata olursa nedenini goster
   useEffect(() => {
     let iptal = false;
-    (async () => {
+    // trackBackgroundWork: uygulama arka plana atilsa da liste sonuna kadar surer.
+    void trackBackgroundWork(async () => {
       try {
         for (const f of fixtures) {
-          const odds = await fetchFixtureOdds(f.id);
+          if (iptal) return;
+          const odds = await retryTransient(() => fetchFixtureOdds(f.id), () => iptal);
           if (iptal) return;
           setOddsMap((prev) => ({ ...prev, [f.id]: odds }));
         }
@@ -143,7 +147,7 @@ export default function AnalizDetailScreen() {
       } finally {
         if (!iptal) setOddsLoading(false);
       }
-    })();
+    });
     return () => {
       iptal = true;
     };
@@ -183,6 +187,27 @@ export default function AnalizDetailScreen() {
 
   const stats = useMemo(() => computeStats(matched), [matched]);
 
+  // IY/MS filtre butonlari: eslesen maclarin tamami uzerinden sayilir; liste filtreye gore daralir.
+  const [htftFilter, setHtftFilter] = useState<HtFtFilter>('ALL');
+  const htftOf = (r: { ht_home: number | null; ht_away: number | null; ft_home: number | null; ft_away: number | null }) => {
+    if (r.ht_home == null || r.ht_away == null || r.ft_home == null || r.ft_away == null) return null;
+    const s = (h: number, a: number) => (h > a ? '1' : h < a ? '2' : 'X');
+    return `${s(r.ht_home, r.ht_away)}/${s(r.ft_home, r.ft_away)}`;
+  };
+  const htftCounts = useMemo(() => {
+    const c: Record<string, number> = { ALL: matched.length };
+    for (const a of ['1', 'X', '2']) for (const b of ['1', 'X', '2']) c[`${a}/${b}`] = 0;
+    for (const r of matched) {
+      const k = htftOf(r);
+      if (k) c[k]++;
+    }
+    return c;
+  }, [matched]);
+  const shown = useMemo(
+    () => (htftFilter === 'ALL' ? matched : matched.filter((r) => htftOf(r) === htftFilter)),
+    [matched, htftFilter],
+  );
+
   const meta = LEAGUE_META[String(leagueId)];
 
   const noOdds = !oddsLoading && !hasAny(openTarget) && !hasAny(closeTarget);
@@ -192,6 +217,7 @@ export default function AnalizDetailScreen() {
       {/* Mac secici + oranlar: her zaman gorunur kalsin diye scroll disinda sabit */}
       <View style={styles.stickyHeader}>
         <View style={styles.fixturePicker}>
+          {/* Artik sadece siradaki mac gosteriliyor; mac gecis oklari kaldirildi (yoruma alindi).
           <TouchableOpacity
             disabled={idx === 0}
             onPress={() => setIdx((i) => Math.max(0, i - 1))}
@@ -200,6 +226,7 @@ export default function AnalizDetailScreen() {
           >
             <Text style={styles.fixtureNavIcon}>‹</Text>
           </TouchableOpacity>
+          */}
           <View style={styles.fixtureCurrent}>
             <Text style={styles.fixtureCurrentText} numberOfLines={1}>
               {fixture.homeName} - {fixture.awayName}
@@ -207,9 +234,10 @@ export default function AnalizDetailScreen() {
             <Text style={styles.fixtureCurrentDate} numberOfLines={1}>
               {kisaTarih(fixture.utcDate)}
               {fixture.matchday != null ? ` · ${fixture.matchday}. hafta` : ''}
-              {fixtures.length > 1 ? `  ·  ${idx + 1}/${fixtures.length}` : ''}
+              {/* {fixtures.length > 1 ? `  ·  ${idx + 1}/${fixtures.length}` : ''} */}
             </Text>
           </View>
+          {/*
           <TouchableOpacity
             disabled={idx === fixtures.length - 1}
             onPress={() => setIdx((i) => Math.min(fixtures.length - 1, i + 1))}
@@ -218,6 +246,7 @@ export default function AnalizDetailScreen() {
           >
             <Text style={styles.fixtureNavIcon}>›</Text>
           </TouchableOpacity>
+          */}
         </View>
 
         <View style={styles.oddsCardCompact}>
@@ -397,7 +426,12 @@ export default function AnalizDetailScreen() {
           {stats.total > 0 && meta && (
             <>
               <Text style={styles.listTitle}>Eşleşen maçlar</Text>
-              {matched.slice(0, MAX_LIST).map((r) => (
+              <HtFtFilterBar
+                selected={htftFilter}
+                onSelect={setHtftFilter}
+                counts={htftCounts as Partial<Record<HtFtFilter, number>>}
+              />
+              {shown.slice(0, MAX_LIST).map((r) => (
                 <MatchCard
                   key={r.id}
                   fixture={rowToFixture(r, { name: meta.name, country: meta.country, logo: meta.logo, flag: meta.flag })}
@@ -405,8 +439,8 @@ export default function AnalizDetailScreen() {
                   season={r.season}
                 />
               ))}
-              {matched.length > MAX_LIST && (
-                <Text style={styles.noteGrey}>… ve {matched.length - MAX_LIST} maç daha (ilk {MAX_LIST} gösteriliyor)</Text>
+              {shown.length > MAX_LIST && (
+                <Text style={styles.noteGrey}>… ve {shown.length - MAX_LIST} maç daha (ilk {MAX_LIST} gösteriliyor)</Text>
               )}
             </>
           )}

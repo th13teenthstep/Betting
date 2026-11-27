@@ -49,18 +49,28 @@ const ODDS_NULL_TTL_MS = 60 * 60 * 1000;
 
 const oddsKey = (matchId: string) => `odds:${matchId}`;
 
+/** `final`: oynanmis macin artik degismeyecek verisi (IY skoru). */
 function oddsFresh(entry: { data: unknown; fetchedAt: number }, final = false): boolean {
   const ttl = entry.data ? (final ? FINAL_TTL_MS : ODDS_TTL_MS) : ODDS_NULL_TTL_MS;
   return Date.now() - entry.fetchedAt < ttl;
 }
 
-/** Onbellekteki orani (eski olsa da) dondurur; `fresh` yeniden istek gerekip gerekmedigini soyler. */
+/** Bu anda alinmis oran artik guncel sayilmaz mi? (ekranda "eski oran" uyarisi icin) */
+export function isOddsStale(fetchedAt: number): boolean {
+  return Date.now() - fetchedAt >= ODDS_TTL_MS;
+}
+
+/**
+ * Onbellekteki orani (eski olsa da) dondurur; `fresh` yeniden istek gerekip gerekmedigini,
+ * `fetchedAt` oranin API'den ne zaman alindigini soyler.
+ */
 export async function peekFixtureOdds(
   matchId: string,
-  final = false,
-): Promise<{ odds: FixtureOdds | null; fresh: boolean } | null> {
+): Promise<{ odds: FixtureOdds | null; fresh: boolean; fetchedAt: number } | null> {
   const cached = await getCache<FixtureOdds | null>(oddsKey(matchId));
-  return cached ? { odds: cached.data, fresh: oddsFresh(cached, final) } : null;
+  return cached
+    ? { odds: cached.data, fresh: oddsFresh(cached), fetchedAt: cached.fetchedAt }
+    : null;
 }
 
 /**
@@ -69,10 +79,11 @@ export async function peekFixtureOdds(
  */
 export async function loadFixtureOdds(
   matchId: string,
-  final = false,
-): Promise<{ odds: FixtureOdds | null; network: boolean }> {
+): Promise<{ odds: FixtureOdds | null; network: boolean; fetchedAt: number }> {
   const cached = await getCache<FixtureOdds | null>(oddsKey(matchId));
-  if (cached && oddsFresh(cached, final)) return { odds: cached.data, network: false };
+  if (cached && oddsFresh(cached)) {
+    return { odds: cached.data, network: false, fetchedAt: cached.fetchedAt };
+  }
 
   let data: FixtureOdds | null = null;
   try {
@@ -82,7 +93,7 @@ export async function loadFixtureOdds(
     if (!(axios.isAxiosError(e) && e.response?.status === 404)) throw e;
   }
   await setCache(oddsKey(matchId), data);
-  return { odds: data, network: true };
+  return { odds: data, network: true, fetchedAt: Date.now() };
 }
 
 export async function fetchFixtureOdds(matchId: string): Promise<FixtureOdds | null> {

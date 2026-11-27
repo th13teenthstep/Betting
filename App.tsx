@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import * as SQLite from 'expo-sqlite';
 import RootNavigator from './src/navigation/RootNavigator';
 import { DB_NAME, LEGACY_DB_NAMES } from './src/db/database';
+import { ensureDrainRunning } from './src/db/syncEngine';
 import { useBackgroundSyncGuard } from './src/hooks/useBackgroundSyncGuard';
 
 /**
@@ -43,6 +44,12 @@ export default function App() {
       iptalEdildi = true;
     };
   }, []);
+
+  // Onceki oturumdan yarim kalan arka plan kuyrugu varsa surdur (yalnizca DB hazir olduktan
+  // sonra: once acilirsa bos bir DB olusur ve paketteki veri kopyalanmaz).
+  useEffect(() => {
+    if (hazir) ensureDrainRunning().catch((e) => console.warn('[Sync] kuyruk surdurulemedi:', e));
+  }, [hazir]);
 
   if (!hazir) {
     return (

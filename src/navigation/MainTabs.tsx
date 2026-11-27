@@ -6,6 +6,9 @@ import HomeScreen from '../screens/HomeScreen';
 import WeekStatsScreen from '../screens/WeekStatsScreen';
 import AnalizNavigator from './AnalizNavigator';
 import AramaScreen from '../screens/AramaScreen';
+import FavoritesNavigator from './FavoritesNavigator';
+import TahminScreen from '../screens/TahminScreen';
+import SettingsScreen from '../screens/SettingsScreen';
 
 const Tab = createBottomTabNavigator<MainTabParamList>();
 
@@ -23,7 +26,8 @@ export default function MainTabs() {
       screenOptions={{
         tabBarActiveTintColor: '#1A73E8',
         tabBarInactiveTintColor: '#8A8F98',
-        tabBarLabelStyle: { fontSize: 12, fontWeight: '600' },
+        // 7 sekme: dar ekranda adlar kesilmesin diye kucuk yazi.
+        tabBarLabelStyle: { fontSize: 10, fontWeight: '600' },
       }}
     >
       <Tab.Screen
@@ -65,6 +69,39 @@ export default function MainTabs() {
           ...HEADER,
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="search" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tab.Screen
+        name="Favoriler"
+        component={FavoritesNavigator}
+        options={{
+          title: 'Favoriler',
+          headerShown: false, // kendi yigininin basliklarini kullanir
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="star" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tab.Screen
+        name="Tahmin"
+        component={TahminScreen}
+        options={{
+          title: 'Tahmin',
+          ...HEADER,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="trophy" size={size} color={color} />
+          ),
+        }}
+      />
+      <Tab.Screen
+        name="Ayarlar"
+        component={SettingsScreen}
+        options={{
+          title: 'Ayarlar',
+          ...HEADER,
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="settings" size={size} color={color} />
           ),
         }}
       />

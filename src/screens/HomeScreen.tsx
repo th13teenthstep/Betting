@@ -5,6 +5,9 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList, Country, League } from '../types/football';
 import CountryAccordion from '../components/CountryAccordion';
+import SyncProgressBar from '../components/SyncProgressBar';
+import UpdatePanel from '../components/UpdatePanel';
+import { useSyncProgress } from '../hooks/useSyncProgress';
 import { MOCK_COUNTRIES } from '../utils/mockData';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'Home'>;
@@ -14,12 +17,14 @@ export default function HomeScreen() {
   const navigation = useNavigation<Nav>();
 
   const [leagueIdsWithHt, setLeagueIdsWithHt] = useState<Set<number> | null>(null);
+  const sync = useSyncProgress();
 
+  // Acilista ve arka plan IY dolgusu baslayip bittikce yeniden okunur.
   useEffect(() => {
     getLeagueIdsWithHt()
       .then(setLeagueIdsWithHt)
       .catch(() => setLeagueIdsWithHt(null));
-  }, []);
+  }, [sync.active]);
 
   const handleSelectLeague = (league: League) => {
     navigation.navigate('LeagueDetail', {
@@ -42,7 +47,10 @@ export default function HomeScreen() {
       <View style={styles.header}>
         <Text style={styles.title}>⚽ Futbol İstatistikleri</Text>
         <Text style={styles.subtitle}>Başlamak için bir lig seçin</Text>
+        <UpdatePanel sync={sync} />
       </View>
+
+      <SyncProgressBar state={sync} />
 
       <FlatList
         data={MOCK_COUNTRIES}

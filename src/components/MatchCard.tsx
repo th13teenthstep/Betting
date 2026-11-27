@@ -2,6 +2,7 @@ import React from 'react';
 import { View, Text, Image, TouchableOpacity, StyleSheet } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { Ionicons } from '@expo/vector-icons';
 import type { Fixture, RootStackParamList } from '../types/football';
 import HtFtBadge from './HtFtBadge';
 import OddsRow from './OddsRow';
@@ -19,6 +20,10 @@ export interface MatchCardExtras {
   awayBadge?: number | null;
   /** Takima dokununca takim maclarina gitmeyi kapatir (DB karsiligi bilinmiyorsa). */
   disableTeamPress?: boolean;
+  /** Verilirse sag ust kosede yildiz butonu gosterilir (Favoriler). */
+  favorite?: { active: boolean; onToggle: () => void };
+  /** Oranlarin ne zaman alindigi; `stale` ise uyari rengiyle gosterilir. */
+  oddsNote?: { text: string; stale: boolean };
 }
 
 interface MatchCardProps {
@@ -63,6 +68,20 @@ export default function MatchCard({ fixture, leagueId, season, extras }: MatchCa
 
   return (
     <View style={styles.card}>
+      {extras?.favorite && (
+        <TouchableOpacity
+          style={styles.starBtn}
+          onPress={extras.favorite.onToggle}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          activeOpacity={0.6}
+        >
+          <Ionicons
+            name={extras.favorite.active ? 'star' : 'star-outline'}
+            size={18}
+            color={extras.favorite.active ? '#F5A623' : '#BBB'}
+          />
+        </TouchableOpacity>
+      )}
       {/* Satir 1: ev sahibi | IY | MS | deplasman */}
       <View style={styles.row}>
         <TouchableOpacity
@@ -116,6 +135,12 @@ export default function MatchCard({ fixture, leagueId, season, extras }: MatchCa
           {extras?.dayLabel ?? (info?.date ? formatTarih(info.date) : '')}
         </Text>
       </View>
+
+      {extras?.oddsNote && (
+        <Text style={[styles.oddsNote, extras.oddsNote.stale && styles.oddsNoteStale]}>
+          {extras.oddsNote.text}
+        </Text>
+      )}
     </View>
   );
 }
@@ -133,6 +158,12 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.05,
     shadowRadius: 2,
+  },
+  starBtn: {
+    position: 'absolute',
+    top: 2,
+    right: 4,
+    zIndex: 1,
   },
   row: {
     flexDirection: 'row',
@@ -190,6 +221,8 @@ const styles = StyleSheet.create({
   },
   badgeSlot: { width: 34 },
   oddsSlot: { flex: 1 },
+  oddsNote: { fontSize: 9.5, color: '#999', textAlign: 'center' },
+  oddsNoteStale: { color: '#C62828', fontWeight: '700' },
   tarih: {
     width: 62,
     textAlign: 'right',

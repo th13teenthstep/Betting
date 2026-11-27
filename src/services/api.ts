@@ -5,14 +5,18 @@ import { fetchMatches, fetchSeasons, fetchStandings as fetchTsaStandings } from 
 import type { TsaStandingRow } from '../types/thestatsapi';
 import {
   enqueueForSync,
+  getAllTeamIdentitiesInLeague,
   getFileLeagueSyncState,
   getKnownMatchIds,
+  getKnownTeamIdentities,
   getMatchesForLeagueSeason,
+  reconcileForeignTeamIds,
   rowToFixture,
   toMatchInsert,
   upsertMatches,
 } from '../db/matchesRepo';
 import { ensureDrainRunning } from '../db/syncEngine';
+import { createTeamMatcher } from '../utils/teamMatch';
 import leagueMetaJson from '../data/leagueMeta.json';
 import apiCompetitionsJson from '../data/apiCompetitions.json';
 
@@ -208,6 +212,43 @@ async function syncFileLeagueGap(leagueId: number, season: number): Promise<void
   const seasonId = await resolveSeasonId(competitionId, season);
   if (!seasonId) return;
 
+  // Dosyadan gelen takimlar `fdteam_*` id'siyle kayitli; TheStatsAPI ayni takim icin
+  // KENDI id'sini dondurur (orn. "tm_5290"). Bunu ham haliyle yazarsak ayni takim iki
+  // farkli kimlige bolunur (puan durumunda/istatistiklerde "40 takim" gibi gorunur).
+  // Isim uzerinden (createTeamMatcher, ayni liglerin enrich akisinda kullanilan mantik)
+  // MEVCUT dosya-kaynakli kimlige esleyip onu kullaniyoruz; eslesmeyen (yeni/terfi
+  // etmis) takimlar icin API'nin kendi kimligi kalir.
+  const known = await getKnownTeamIdentities(leagueId);
+  const matchKnown = createTeamMatcher(
+    known.map((k) => k.name),
+    leagueId,
+  );
+  const idByName = new Map(known.map((k) => [k.name, k.id]));
+  const resolveIdentity = (apiId: string, apiName: string): { id: string; name: string } => {
+    const dbName = matchKnown(apiName);
+    // Eslesme yoksa (yeni/terfi etmis takim, henuz dosya importunda yok) API'nin
+    // kendi kimligi aynen kullanilir — sonraki senkronlarda bu da "bilinen" olur.
+    return dbName ? { id: idByName.get(dbName)!, name: dbName } : { id: apiId, name: apiName };
+  };
+
+  // Onceki (bu duzeltmeden ONCEKI) senkronlarda zaten yabanci kimlikle yazilmis
+  // satirlar varsa (ayni takim iki kimlige bolunmus durumda) burada onarilir —
+  // yoksa sadece BUNDAN SONRAKI yeni maclar dogru yazilir, eski bolunme kalici kalir.
+  const knownIds = new Set(known.map((k) => k.id));
+  const allIdentities = await getAllTeamIdentitiesInLeague(leagueId);
+  const repairMap = new Map<string, { id: string; name: string }>();
+  for (const { id, name } of allIdentities) {
+    if (knownIds.has(id)) continue;
+    const dbName = matchKnown(name);
+    if (dbName) repairMap.set(id, { id: idByName.get(dbName)!, name: dbName });
+  }
+  if (repairMap.size > 0) {
+    await reconcileForeignTeamIds(leagueId, repairMap);
+    console.log(
+      `[DB] (dosya kaynakli) ${repairMap.size} yabanci takim kimligi onarildi (lig ${leagueId}).`,
+    );
+  }
+
   const yeniMaclar: ReturnType<typeof toMatchInsert>[] = [];
   const perPage = 100;
   for (let page = 1; page <= 5; page++) {
@@ -224,7 +265,14 @@ async function syncFileLeagueGap(leagueId: number, season: number): Promise<void
 
     for (const m of batch) {
       if (knownUtcDates.has(m.utc_date)) continue;
-      yeniMaclar.push(toMatchInsert(m, leagueId, season));
+      const insert = toMatchInsert(m, leagueId, season);
+      const home = resolveIdentity(m.home_team.id, m.home_team.name);
+      const away = resolveIdentity(m.away_team.id, m.away_team.name);
+      insert.home_team_id = home.id;
+      insert.home_team_name = home.name;
+      insert.away_team_id = away.id;
+      insert.away_team_name = away.name;
+      yeniMaclar.push(insert);
     }
 
     if (batch.length < perPage) break;

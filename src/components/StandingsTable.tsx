@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, Image, ScrollView, StyleSheet } from 'react-native';
+import { View, Text, Image, ScrollView, FlatList, StyleSheet, useWindowDimensions } from 'react-native';
 import type { Standing } from '../types/football';
 
 interface StandingsTableProps {
@@ -18,84 +18,99 @@ const COLS = [
   { key: 'pts', label: 'PTS', width: 36 },
 ] as const;
 
-/** A full league standings table with a sticky header row. */
-export default function StandingsTable({ standings }: StandingsTableProps) {
-  return (
-    <ScrollView horizontal style={styles.hScroll}>
-      <View>
-        {/* Header */}
-        <View style={styles.headerRow}>
-          {COLS.map((col) => (
-            <View
-              key={col.key}
-              style={[
-                styles.cell,
-                col.key === 'team' ? styles.cellTeam : { width: col.width },
-                styles.headerCell,
-              ]}
-            >
-              <Text style={styles.headerText}>{col.label}</Text>
-            </View>
-          ))}
-        </View>
+/** Dar ekranlarda tablo yatay kaydirilir; bundan genis ekranda ekrani doldurur. */
+const MIN_TABLE_WIDTH = 400;
 
-        {/* Rows */}
-        {standings.map((row) => (
-          <View key={row.team.id} style={styles.dataRow}>
-            {/* Position */}
-            <View style={[styles.cell, { width: COLS[0].width }]}>
-              <Text style={styles.posText}>{row.rank}</Text>
-            </View>
-            {/* Team */}
-            <View style={[styles.cell, styles.cellTeam]}>
-              {row.team?.logo ? (
-                <Image source={{ uri: row.team.logo }} style={styles.teamLogo} />
-              ) : (
-                <View style={styles.teamLogo} />
-              )}
-              <Text style={styles.teamText} numberOfLines={1}>
-                {row.team?.name ?? ''}
-              </Text>
-            </View>
-            {/* P */}
-            <View style={[styles.cell, { width: COLS[2].width }]}>
-              <Text style={styles.cellText}>{row.all?.played ?? 0}</Text>
-            </View>
-            {/* W */}
-            <View style={[styles.cell, { width: COLS[3].width }]}>
-              <Text style={styles.cellText}>{row.all?.win ?? 0}</Text>
-            </View>
-            {/* D */}
-            <View style={[styles.cell, { width: COLS[4].width }]}>
-              <Text style={styles.cellText}>{row.all?.draw ?? 0}</Text>
-            </View>
-            {/* L */}
-            <View style={[styles.cell, { width: COLS[5].width }]}>
-              <Text style={styles.cellText}>{row.all?.lose ?? 0}</Text>
-            </View>
-            {/* GF */}
-            <View style={[styles.cell, { width: COLS[6].width }]}>
-              <Text style={styles.cellText}>{row.all?.goals?.for ?? 0}</Text>
-            </View>
-            {/* GA */}
-            <View style={[styles.cell, { width: COLS[7].width }]}>
-              <Text style={styles.cellText}>{row.all?.goals?.against ?? 0}</Text>
-            </View>
-            {/* PTS */}
-            <View style={[styles.cell, { width: COLS[8].width }]}>
-              <Text style={[styles.cellText, styles.ptsText]}>{row.points}</Text>
-            </View>
-          </View>
-        ))}
-      </View>
+function Header() {
+  return (
+    <View style={styles.headerRow}>
+      {COLS.map((col) => (
+        <View
+          key={col.key}
+          style={[
+            styles.cell,
+            col.key === 'team' ? styles.cellTeam : { width: col.width },
+            styles.headerCell,
+          ]}
+        >
+          <Text style={styles.headerText}>{col.label}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+const renderRow = ({ item: row }: { item: Standing }) => (
+  <View style={styles.dataRow}>
+    {/* Position */}
+    <View style={[styles.cell, { width: COLS[0].width }]}>
+      <Text style={styles.posText}>{row.rank}</Text>
+    </View>
+    {/* Team */}
+    <View style={[styles.cell, styles.cellTeam]}>
+      {row.team?.logo ? (
+        <Image source={{ uri: row.team.logo }} style={styles.teamLogo} />
+      ) : (
+        <View style={styles.teamLogo} />
+      )}
+      <Text style={styles.teamText} numberOfLines={1}>
+        {row.team?.name ?? ''}
+      </Text>
+    </View>
+    {/* P */}
+    <View style={[styles.cell, { width: COLS[2].width }]}>
+      <Text style={styles.cellText}>{row.all?.played ?? 0}</Text>
+    </View>
+    {/* W */}
+    <View style={[styles.cell, { width: COLS[3].width }]}>
+      <Text style={styles.cellText}>{row.all?.win ?? 0}</Text>
+    </View>
+    {/* D */}
+    <View style={[styles.cell, { width: COLS[4].width }]}>
+      <Text style={styles.cellText}>{row.all?.draw ?? 0}</Text>
+    </View>
+    {/* L */}
+    <View style={[styles.cell, { width: COLS[5].width }]}>
+      <Text style={styles.cellText}>{row.all?.lose ?? 0}</Text>
+    </View>
+    {/* GF */}
+    <View style={[styles.cell, { width: COLS[6].width }]}>
+      <Text style={styles.cellText}>{row.all?.goals?.for ?? 0}</Text>
+    </View>
+    {/* GA */}
+    <View style={[styles.cell, { width: COLS[7].width }]}>
+      <Text style={styles.cellText}>{row.all?.goals?.against ?? 0}</Text>
+    </View>
+    {/* PTS */}
+    <View style={[styles.cell, { width: COLS[8].width }]}>
+      <Text style={[styles.cellText, styles.ptsText]}>{row.points}</Text>
+    </View>
+  </View>
+);
+
+const rowKey = (row: Standing) => String(row.team.id);
+
+/**
+ * A full league standings table. Rows are virtualised: cup "tables" can have hundreds of teams,
+ * and drawing them all at once froze the whole app (taps on other tabs were ignored).
+ */
+export default function StandingsTable({ standings }: StandingsTableProps) {
+  const { width } = useWindowDimensions();
+  return (
+    <ScrollView horizontal>
+      <FlatList
+        style={{ width: Math.max(width, MIN_TABLE_WIDTH) }}
+        data={standings}
+        keyExtractor={rowKey}
+        renderItem={renderRow}
+        ListHeaderComponent={Header}
+        initialNumToRender={20}
+      />
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  hScroll: {
-    flex: 1,
-  },
   headerRow: {
     flexDirection: 'row',
     backgroundColor: '#F7F8FA',

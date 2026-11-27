@@ -15,3 +15,11 @@ WhatsApp/transfer araclari ayni dosya adini (`app-release.apk`) onbellekte tutup
 eski surumu gonderebiliyor; her build'in adi farkli olunca bu karisiklik olmuyor.
 Yol, Windows'un 260 karakter sinirina takilirsa proje kisa bir yola (orn. `C:\rnapp`)
 kopyalanip oradan derlenmeli (orijinal proje klasoru degistirilmeden).
+
+APK yapildiktan sonra proje klasorune (bu dosyanin yanina) kopyalanir ve HER
+SEFERINDE, kullanici sormasa da, cevapta APK'nin dosya adi ve tam yolu yazilir.
+
+APK build'i SADECE kullanici promptunda acikca istendiginde calistirilir. Kod
+degisikligi/duzeltme yapmak kendi basina APK uretmek icin yeterli bir sebep DEGILDIR —
+kullanici acikca "APK yap/hazirla/build et" gibi istemedigi surece, degisiklikler
+sadece kod olarak birakilir, derlenmez.

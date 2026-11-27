@@ -84,7 +84,7 @@ export default function AnalizTeamsScreen() {
     return [...map.entries()]
       .map(([name, list]) => ({
         name,
-        fixtures: list.sort((a, b) => Date.parse(a.utcDate) - Date.parse(b.utcDate)).slice(0, 2),
+        fixtures: list.sort((a, b) => Date.parse(a.utcDate) - Date.parse(b.utcDate)).slice(0, 1), // sadece siradaki mac
       }))
       .sort((a, b) => a.name.localeCompare(b.name, 'tr'));
   }, [fixtures]);

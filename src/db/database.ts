@@ -43,6 +43,9 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
 
     CREATE INDEX IF NOT EXISTS idx_matches_comp_season ON matches(competition_id, season_id);
     CREATE INDEX IF NOT EXISTS idx_matches_league_season ON matches(league_id, season);
+    -- weekStatsRepo.refreshWeekStats TUM liglerin bir sezonunu lig_id filtresi OLMADAN okur
+    -- (season, status) olmadan bu 71k+ satirlik tabloda tam tarama gerektiriyordu.
+    CREATE INDEX IF NOT EXISTS idx_matches_season_status ON matches(season, status);
 
     CREATE TABLE IF NOT EXISTS sync_queue (
       match_id TEXT PRIMARY KEY,
@@ -71,6 +74,20 @@ async function migrate(db: SQLite.SQLiteDatabase): Promise<void> {
       count_21 INTEGER NOT NULL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (league_id, season, matchday)
+    );
+
+    -- Fikstur'den yildizlanan maclar (bkz. src/db/favoritesRepo.ts). Takim adlari/tarih
+    -- burada AYRICA saklanir ki, henuz matches tablosuna hic girmemis (oynanmamis)
+    -- bir mac yildizlandiginda da kart bilgisi kaybolmasin.
+    CREATE TABLE IF NOT EXISTS favorites (
+      match_id TEXT PRIMARY KEY,
+      league_id INTEGER NOT NULL,
+      season INTEGER NOT NULL,
+      home_name TEXT NOT NULL,
+      away_name TEXT NOT NULL,
+      utc_date TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
     );
   `);
 

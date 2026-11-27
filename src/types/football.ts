@@ -211,6 +211,14 @@ export type MainTabParamList = {
   HaftaIstatistikleri: undefined;
   Analiz: undefined;
   Arayis: undefined;
+  Favoriler: undefined;
+  Tahmin: undefined;
+  Ayarlar: undefined;
+};
+
+export type FavoritesStackParamList = {
+  FavoritesList: undefined;
+  FavoriteDetail: { matchId: string };
 };
 
 export type RootStackParamList = {

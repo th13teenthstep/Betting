@@ -5,6 +5,7 @@ import {
   ScrollView,
   ActivityIndicator,
   StyleSheet,
+  useWindowDimensions,
 } from 'react-native';
 import {
   CURRENT_SEASON,
@@ -20,6 +21,15 @@ const LABEL_W = 132;
 const CELL_W = 36;
 const ROW_H = 34;
 const COUNTRY_H = 26;
+/**
+ * Tablonun yalnizca ekranda gorunen kismi (ve iki yanda birer blok fazlasi) cizilir; kaydirma
+ * bir blogu gecince yenilenir. Tum tablo birden cizilince (60+ lig x 40+ hafta = binlerce
+ * hucre) uygulama donuyor, diger sekmelere gecilemiyordu.
+ */
+const BLOCK_ROWS = 4;
+const BLOCK_COLS = 4;
+/** Ekranin tablo disinda kalan kismi (baslik, sezon cubugu, alt menu) icin yaklasik yukseklik. */
+const CHROME_H = 200;
 
 type Line =
   | { kind: 'country'; key: string; title: string }
@@ -39,6 +49,10 @@ export default function WeekStatsScreen() {
   const [hata, setHata] = useState<string | null>(null);
   // Sabit baslik satirindaki hafta numaralari, govdenin yatay kaymasini takip eder.
   const headRef = useRef<ScrollView>(null);
+  const { width, height } = useWindowDimensions();
+  /** Kaydirmanin bulundugu blok (yatay / dikey); cizilecek aralik bundan hesaplanir. */
+  const [blockX, setBlockX] = useState(0);
+  const [blockY, setBlockY] = useState(0);
 
   useEffect(() => {
     getSeasonsWithHt()
@@ -50,6 +64,8 @@ export default function WeekStatsScreen() {
     let iptal = false;
     setRows(null);
     setHata(null);
+    setBlockX(0);
+    setBlockY(0);
     (async () => {
       try {
         await ensureWeekStats(season);
@@ -68,7 +84,7 @@ export default function WeekStatsScreen() {
     };
   }, [season]);
 
-  const { lines, byLeague, weekCount, fullSize, lastWeek } = useMemo(() => {
+  const { lines, tops, byLeague, weekCount, fullSize, lastWeek } = useMemo(() => {
     const map = new Map<number, Map<number, WeekStatRow>>();
     const full = new Map<number, number>(); // lig -> tipik hafta buyuklugu (medyan)
     const last = new Map<number, number>(); // lig -> son hafta
@@ -102,7 +118,10 @@ export default function WeekStatsScreen() {
         out.push({ kind: 'league', key: `l-${l.id}`, leagueId: l.id, name: l.name });
       }
     }
-    return { lines: out, byLeague: map, weekCount: max, fullSize: full, lastWeek: last };
+    // tops[i] = i. satirin ust kenari; son eleman tablonun toplam yuksekligi.
+    const y = [0];
+    for (const ln of out) y.push(y[y.length - 1] + (ln.kind === 'country' ? COUNTRY_H : ROW_H));
+    return { lines: out, tops: y, byLeague: map, weekCount: max, fullSize: full, lastWeek: last };
   }, [rows]);
 
   const seasonBar = (
@@ -136,7 +155,25 @@ ${hata}` : 'Bu sezon için İY verisi bulunamadı.'}
     );
   }
 
-  const weeks = Array.from({ length: weekCount }, (_, i) => i + 1);
+  // Cizilecek sutunlar (haftalar)...
+  const colsOnScreen = Math.ceil((width - LABEL_W) / CELL_W);
+  const firstCol = Math.max(0, (blockX - 1) * BLOCK_COLS);
+  const endCol = Math.min(weekCount, (blockX + 2) * BLOCK_COLS + colsOnScreen);
+  const weeks = Array.from({ length: Math.max(0, endCol - firstCol) }, (_, i) => firstCol + i + 1);
+  const leftPad = firstCol * CELL_W;
+  const rightPad = Math.max(0, weekCount - endCol) * CELL_W;
+
+  // ...ve satirlar. Cizilmeyenlerin yerini ayni boyda bosluk tutar.
+  const blockH = BLOCK_ROWS * ROW_H;
+  const from = (blockY - 1) * blockH;
+  const to = (blockY + 2) * blockH + height - CHROME_H;
+  let firstRow = 0;
+  while (firstRow < lines.length && tops[firstRow + 1] <= from) firstRow++;
+  let endRow = firstRow;
+  while (endRow < lines.length && tops[endRow] < to) endRow++;
+  const visible = lines.slice(firstRow, endRow);
+  const topPad = tops[firstRow];
+  const bottomPad = tops[lines.length] - tops[endRow];
 
   return (
     <View style={styles.screen}>
@@ -155,19 +192,26 @@ ${hata}` : 'Bu sezon için İY verisi bulunamadı.'}
           showsHorizontalScrollIndicator={false}
           style={styles.headScroll}
         >
+          <View style={{ width: leftPad }} />
           {weeks.map((w) => (
             <View key={w} style={[styles.cell, styles.headCell]}>
               <Text style={styles.headText}>{w}</Text>
             </View>
           ))}
+          <View style={{ width: rightPad }} />
         </ScrollView>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false}>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        scrollEventThrottle={16}
+        onScroll={(e) => setBlockY(Math.max(0, Math.floor(e.nativeEvent.contentOffset.y / blockH)))}
+      >
         <View style={styles.table}>
           {/* Sabit sol sutun (lig adlari) */}
-          <View>
-            {lines.map((ln) =>
+          <View style={styles.labels}>
+            <View style={{ height: topPad }} />
+            {visible.map((ln) =>
               ln.kind === 'country' ? (
                 <View key={ln.key} style={[styles.labelCell, styles.countryCell]}>
                   <Text style={styles.countryText} numberOfLines={1}>
@@ -182,6 +226,7 @@ ${hata}` : 'Bu sezon için İY verisi bulunamadı.'}
                 </View>
               ),
             )}
+            <View style={{ height: bottomPad }} />
           </View>
 
           {/* Yatay kaydirilabilir hafta hucreleri; kaydikca baslik satirini da kaydirir */}
@@ -189,32 +234,31 @@ ${hata}` : 'Bu sezon için İY verisi bulunamadı.'}
             horizontal
             showsHorizontalScrollIndicator
             scrollEventThrottle={16}
-            onScroll={(e) =>
-              headRef.current?.scrollTo({ x: e.nativeEvent.contentOffset.x, animated: false })
-            }
+            onScroll={(e) => {
+              const x = e.nativeEvent.contentOffset.x;
+              headRef.current?.scrollTo({ x, animated: false });
+              setBlockX(Math.max(0, Math.floor(x / (BLOCK_COLS * CELL_W))));
+            }}
             style={styles.bodyScroll}
           >
-            <View>
-              {lines.map((ln) =>
+            <View style={{ width: weekCount * CELL_W }}>
+              <View style={{ height: topPad }} />
+              {visible.map((ln) =>
                 ln.kind === 'country' ? (
                   <View key={ln.key} style={[styles.row, styles.countryRow]} />
                 ) : (
-                  <View key={ln.key} style={styles.row}>
-                    {weeks.map((w) => (
-                      <View key={w} style={styles.cell}>
-                        {renderCell(
-                          byLeague.get(ln.leagueId)?.get(w),
-                          // Sadece guncel sezonun son haftasi "devam ediyor" olabilir.
-                          season === CURRENT_SEASON &&
-                            w === lastWeek.get(ln.leagueId) &&
-                            (byLeague.get(ln.leagueId)?.get(w)?.matches_total ?? 0) <
-                              (fullSize.get(ln.leagueId) ?? 0),
-                        )}
-                      </View>
-                    ))}
-                  </View>
+                  <WeekRow
+                    key={ln.key}
+                    stats={byLeague.get(ln.leagueId)}
+                    firstWeek={firstCol + 1}
+                    count={weeks.length}
+                    // Sadece guncel sezonun son haftasi "devam ediyor" olabilir.
+                    openWeek={season === CURRENT_SEASON ? lastWeek.get(ln.leagueId) : undefined}
+                    fullSize={fullSize.get(ln.leagueId) ?? 0}
+                  />
                 ),
               )}
+              <View style={{ height: bottomPad }} />
             </View>
           </ScrollView>
         </View>
@@ -222,6 +266,37 @@ ${hata}` : 'Bu sezon için İY verisi bulunamadı.'}
     </View>
   );
 }
+
+/**
+ * Bir ligin gorunen haftalari. `memo`: kaydirirken ekranda kalan satirlar yeniden cizilmez.
+ */
+const WeekRow = React.memo(function WeekRow({
+  stats,
+  firstWeek,
+  count,
+  openWeek,
+  fullSize,
+}: {
+  stats: Map<number, WeekStatRow> | undefined;
+  firstWeek: number;
+  count: number;
+  openWeek: number | undefined;
+  fullSize: number;
+}) {
+  return (
+    <View style={[styles.row, { paddingLeft: (firstWeek - 1) * CELL_W }]}>
+      {Array.from({ length: count }, (_, i) => {
+        const w = firstWeek + i;
+        const r = stats?.get(w);
+        return (
+          <View key={w} style={styles.cell}>
+            {renderCell(r, w === openWeek && (r?.matches_total ?? 0) < fullSize)}
+          </View>
+        );
+      })}
+    </View>
+  );
+});
 
 function renderCell(r: WeekStatRow | undefined, weekInProgress: boolean) {
   if (!r) return <Text style={styles.none}>–</Text>;
@@ -262,8 +337,12 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     marginBottom: 20,
   },
-  row: { flexDirection: 'row' },
-  countryRow: { height: COUNTRY_H, backgroundColor: '#EEF3FD' },
+  labels: { width: LABEL_W },
+  // Alt cizgi hucrede degil satirda: boylece hucre View'lari yalnizca yerlesim icindir ve
+  // Android'de ayri native gorunum olusturmaz (gorunum sayisi yariya iner).
+  // `height` sabit: cizgi yuksekligin icinde kalsin, yoksa satirlar sol sutundaki adlardan kayar.
+  row: { flexDirection: 'row', height: ROW_H, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#EEE' },
+  countryRow: { height: COUNTRY_H, backgroundColor: '#EEF3FD', borderBottomWidth: 0 },
   labelCell: {
     width: LABEL_W,
     height: ROW_H,
@@ -282,8 +361,6 @@ const styles = StyleSheet.create({
     height: ROW_H,
     alignItems: 'center',
     justifyContent: 'center',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#EEE',
   },
   headCell: { backgroundColor: '#DCE7FA' },
   headText: { fontSize: 12, fontWeight: '800', color: '#1A73E8' },

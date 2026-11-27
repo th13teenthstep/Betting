@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -6,13 +6,14 @@ import {
   TextInput,
   TouchableOpacity,
   ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
+  Keyboard,
+  Dimensions,
   StyleSheet,
 } from 'react-native';
 import {
   OUTCOME_KEYS,
   searchFinishedMatchesByOdds,
+  type OddsSearchResult,
   type OddsCriterion,
   type OddsTriple,
   type OutcomeKey,
@@ -20,6 +21,8 @@ import {
 } from '../db/analysisRepo';
 import { rowToFixture, type MatchRow } from '../db/matchesRepo';
 import MatchCard from '../components/MatchCard';
+import HtFtFilterBar from '../components/HtFtFilterBar';
+import type { HtFtFilter } from '../types/football';
 import SyncProgressBar from '../components/SyncProgressBar';
 import { useSyncProgress } from '../hooks/useSyncProgress';
 import {
@@ -62,9 +65,11 @@ function parseOdd(s: string): number | null {
 function OddsTripleInputs({
   values,
   onChange,
+  onInputFocus,
 }: {
   values: TripleText;
   onChange: (k: OutcomeKey, text: string) => void;
+  onInputFocus?: () => void;
 }) {
   return (
     <View style={styles.tripleRow}>
@@ -72,6 +77,7 @@ function OddsTripleInputs({
         <View key={k} style={styles.tripleCol}>
           <Text style={styles.tripleLabel}>{OUTCOME_LABEL[k]}</Text>
           <TextInput
+            onFocus={() => onInputFocus?.()}
             style={styles.tripleInput}
             value={values[k]}
             onChangeText={(t) => onChange(k, t)}
@@ -121,6 +127,51 @@ function MiniToleranceChips({
  * gecilince bu ekran degismeden sadece arka plandaki arama fonksiyonu eklenecek.
  */
 export default function AramaScreen() {
+  const scrollRef = useRef<ScrollView>(null);
+
+  /**
+   * Edge-to-edge Android'de pencere klavye icin KUCULMEZ: klavye icerigin USTUNE biner ve
+   * ScrollView odaklanan input'u kendiliginden gorunur alana getirmez (input klavyenin
+   * arkasinda kalir). Bu yuzden: (1) klavye yuksekligi kadar alt bosluk ekliyoruz ki en alttaki
+   * input da yukari kaydirilabilsin, (2) odaklanan input klavyenin altinda kaliyorsa gorunur
+   * olana kadar kaydiriyoruz. (Fabric'te onFocus'un e.target'i ref degil sayi oldugu icin
+   * TextInput.State.currentlyFocusedInput() kullanilir.)
+   */
+  const [kbHeight, setKbHeight] = useState(0);
+  const kbTop = useRef<number | null>(null);
+  const scrollY = useRef(0);
+
+  const ensureFocusedVisible = () => {
+    const input = TextInput.State.currentlyFocusedInput();
+    const top = kbTop.current;
+    if (!input || top == null) return;
+    input.measureInWindow((_x, y, _w, h) => {
+      const gap = y + h + 40 - top; // input'un alti + bosluk, klavye ustunu ne kadar asiyor
+      if (gap > 0) scrollRef.current?.scrollTo({ y: scrollY.current + gap, animated: true });
+    });
+  };
+
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', (e) => {
+      // RN, adjustResize'da screenY'yi gorunur alanin altindan verir (edge-to-edge'de klavyenin
+      // ustu OLMAYABILIR); height ise nav bar haric klavye yuksekligi. Ikisinden KUCUK olani al:
+      // en kotu ihtimalle fazladan biraz kaydirir, input'u asla klavyenin arkasinda birakmaz.
+      const winH = Dimensions.get('window').height;
+      kbTop.current = Math.min(e.endCoordinates.screenY ?? winH, winH - e.endCoordinates.height);
+      setKbHeight(e.endCoordinates.height);
+      // Alt bosluk yerlesip icerik uzayana kadar bekle, sonra kaydir.
+      setTimeout(ensureFocusedVisible, 150);
+    });
+    const hide = Keyboard.addListener('keyboardDidHide', () => {
+      kbTop.current = null;
+      setKbHeight(0);
+    });
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
   const [mode, setMode] = useState<SearchMode>('opening');
   const [scope, setScope] = useState<Scope>('finished');
   const [openText, setOpenText] = useState<TripleText>(EMPTY_TRIPLE);
@@ -130,7 +181,21 @@ export default function AramaScreen() {
 
   const [loading, setLoading] = useState(false);
   const [hata, setHata] = useState<string | null>(null);
-  const [result, setResult] = useState<{ rows: MatchRow[]; total: number } | null>(null);
+  const [result, setResult] = useState<OddsSearchResult | null>(null);
+  const [htftFilter, setHtftFilter] = useState<HtFtFilter>('ALL');
+  // Son aramanin oran kriterleri: filtre butonlari girdiler sonradan degismis olsa bile
+  // AYNI aramayi (tum eslesenler uzerinden) tekrar calistirir.
+  const lastFilter = useRef<SimilarFilter | null>(null);
+
+  const htftSec = async (next: HtFtFilter) => {
+    if (!lastFilter.current) return;
+    setHtftFilter(next);
+    try {
+      setResult(await searchFinishedMatchesByOdds(lastFilter.current, MAX_LIST, next));
+    } catch (e) {
+      setHata(e instanceof Error ? e.message : String(e));
+    }
+  };
 
   // Eksik veri indirme: dosyada IY/orani eksik ligleri bulup tek butonla hepsini kuyruga ekler.
   const sync = useSyncProgress();
@@ -201,6 +266,8 @@ export default function AramaScreen() {
         opening: openActive ? { target: openTriple, tolerance: openTol } : OFF,
         closing: closeActive ? { target: closeTriple, tolerance: closeTol } : OFF,
       };
+      lastFilter.current = filter;
+      setHtftFilter('ALL');
       setResult(await searchFinishedMatchesByOdds(filter, MAX_LIST));
     } catch (e) {
       setHata(e instanceof Error ? e.message : String(e));
@@ -211,14 +278,15 @@ export default function AramaScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.screen}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}
-    >
+    <>
     <ScrollView
+      ref={scrollRef}
       style={styles.screen}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[styles.content, { paddingBottom: 40 + kbHeight }]}
+      onScroll={(e) => {
+        scrollY.current = e.nativeEvent.contentOffset.y;
+      }}
+      scrollEventThrottle={16}
       keyboardShouldPersistTaps="handled"
     >
       <SyncProgressBar state={sync} />
@@ -329,6 +397,7 @@ export default function AramaScreen() {
             <OddsTripleInputs
               values={openText}
               onChange={(k, t) => setOpenText((prev) => ({ ...prev, [k]: t }))}
+              onInputFocus={() => setTimeout(ensureFocusedVisible, 150)}
             />
             <MiniToleranceChips value={openTol} onChange={setOpenTol} />
           </View>
@@ -339,6 +408,7 @@ export default function AramaScreen() {
             <OddsTripleInputs
               values={closeText}
               onChange={(k, t) => setCloseText((prev) => ({ ...prev, [k]: t }))}
+              onInputFocus={() => setTimeout(ensureFocusedVisible, 150)}
             />
             <MiniToleranceChips value={closeTol} onChange={setCloseTol} />
           </View>
@@ -365,6 +435,11 @@ export default function AramaScreen() {
               ) : null}
             </Text>
           </View>
+          <HtFtFilterBar
+            selected={htftFilter}
+            onSelect={htftSec}
+            counts={result.counts as Partial<Record<HtFtFilter, number>>}
+          />
           {result.rows.map((r) => {
             const meta = LEAGUE_META[String(r.league_id)] ?? { name: '', country: '', logo: '', flag: null };
             return (
@@ -379,7 +454,7 @@ export default function AramaScreen() {
         </>
       )}
     </ScrollView>
-    </KeyboardAvoidingView>
+    </>
   );
 }
 

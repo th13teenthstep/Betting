@@ -36,6 +36,13 @@ export interface FixtureResult {
 
 const inFlight = new Map<number, Promise<FixtureResult>>();
 
+const fixturesKey = (leagueId: number) => `fixtures:${leagueId}`;
+
+/** Ag istegi atmadan onbellekteki fikstur (eski olabilir); hic alinmamissa null. */
+export async function peekLeagueFixtures(leagueId: number): Promise<LeagueFixture[] | null> {
+  return (await getCache<LeagueFixture[]>(fixturesKey(leagueId)))?.data ?? null;
+}
+
 function pad(n: number) {
   return String(n).padStart(2, '0');
 }
@@ -76,6 +83,58 @@ async function fetchFromApi(leagueId: number): Promise<LeagueFixture[]> {
   return res.data.map(toFixture).filter((f): f is LeagueFixture => f !== null);
 }
 
+/** Toplu guncellemede fikstur en az bu kadar ileri tarihe kadar sayfalanir. */
+const AHEAD_DAYS = 14;
+const MAX_PAGES = 6;
+
+/**
+ * "Guncelle" dugmesi: `from` tarihinden itibaren maclari TEK taramada alir; fikstur
+ * onbellegini yeniler ve ham maclari (eski sonuclar icin) dondurur. `request` her API
+ * istegini sarar (bekleme / tekrar deneme cagirana ait).
+ */
+export async function refreshLeagueFixtures(
+  leagueId: number,
+  from: Date,
+  request: <T>(work: () => Promise<T>) => Promise<T>,
+): Promise<TsaMatch[]> {
+  const competitionId = COMPETITIONS[String(leagueId)];
+  if (!competitionId) throw new Error('Bu lig için API eşleşmesi tanımlı değil.');
+
+  const until = Date.now() + AHEAD_DAYS * 24 * 3600 * 1000;
+  const all: TsaMatch[] = [];
+  /** Yaklasan maclara kadar ulasildi mi? Ulasilmadiysa onbellek ezilmez. */
+  let reachedUpcoming = false;
+  for (let page = 1; page <= MAX_PAGES && !reachedUpcoming; page++) {
+    const res = await request(() =>
+      apiGet<TsaPaginated<TsaMatch>>('/football/matches', {
+        competition_id: competitionId,
+        date_from: dateString(from),
+        sort: 'utc_date',
+        per_page: 100,
+        page,
+      }),
+    );
+    all.push(...res.data);
+    const last = res.data[res.data.length - 1];
+    reachedUpcoming =
+      !last || page >= (res.meta?.total_pages ?? 1) || Date.parse(last.utc_date) > until;
+  }
+
+  if (reachedUpcoming) {
+    const lookback = new Date();
+    lookback.setDate(lookback.getDate() - LOOKBACK_DAYS);
+    const keepFrom = dateString(lookback);
+    await setCache(
+      fixturesKey(leagueId),
+      all
+        .filter((m) => m.utc_date.slice(0, 10) >= keepFrom)
+        .map(toFixture)
+        .filter((f): f is LeagueFixture => f !== null),
+    );
+  }
+  return all;
+}
+
 /**
  * Ligin yaklasan (ve son gunlerdeki) maclari. Once kalici onbellege bakar; taze ise
  * HIC istek atmaz. `force` ile zorla yenilenir. Yenileme basarisiz olursa eski veri
@@ -89,7 +148,7 @@ export function getLeagueFixtures(
   if (running) return running;
 
   const task = (async (): Promise<FixtureResult> => {
-    const key = `fixtures:${leagueId}`;
+    const key = fixturesKey(leagueId);
     const cached = await getCache<LeagueFixture[]>(key);
 
     if (!opts.force && cached && Date.now() - cached.fetchedAt < TTL_MS) {

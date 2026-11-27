@@ -1,7 +1,9 @@
 import { getDb } from './database';
 import { hashId } from '../utils/hashId';
+import { getHtFtOutcome } from '../utils/htftCalculator';
 import type { Fixture, FixtureOdds } from '../types/football';
 import type { TsaMatch } from '../types/thestatsapi';
+import type { DataNeed, StoredMatch } from '../utils/recentSync';
 
 export interface MatchRow {
   id: string;
@@ -108,6 +110,70 @@ export async function getKnownMatchIds(
     [competitionId, seasonId, limit],
   );
   return new Set(rows.map((r) => r.id));
+}
+
+/**
+ * Dosya kaynakli (`source = 'file'`) bir ligde ONCEDEN bilinen takim adi -> takim id
+ * eslemesi (tum sezonlar). Bu liglerde takim kimligi dosya importundan gelen
+ * `fdteam_*` id'sidir; API'den yeni mac cekilirken (bkz. syncFileLeagueGap)
+ * API'nin KENDI takim id'si kullanilirsa (orn. "tm_5290"), ayni takim standings/
+ * istatistiklerde IKI farkli kimlik altinda ikiye bolunur (puan durumunda 40
+ * takim gorunmesi gibi). Bu yuzden yeni maclar eklenmeden once isim uzerinden
+ * bu mevcut kimlige eslenmeli.
+ */
+export async function getKnownTeamIdentities(
+  leagueId: number,
+): Promise<{ name: string; id: string }[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ name: string; id: string }>(
+    `SELECT DISTINCT name, id FROM (
+       SELECT home_team_name AS name, home_team_id AS id FROM matches WHERE league_id = ? AND source = 'file'
+       UNION
+       SELECT away_team_name AS name, away_team_id AS id FROM matches WHERE league_id = ? AND source = 'file'
+     )`,
+    [leagueId, leagueId],
+  );
+  return rows;
+}
+
+/** Bu ligde kullanilan TUM takim id/isim ciftleri (kaynak farketmeksizin). */
+export async function getAllTeamIdentitiesInLeague(
+  leagueId: number,
+): Promise<{ name: string; id: string }[]> {
+  const db = await getDb();
+  return db.getAllAsync<{ name: string; id: string }>(
+    `SELECT DISTINCT name, id FROM (
+       SELECT home_team_name AS name, home_team_id AS id FROM matches WHERE league_id = ?
+       UNION
+       SELECT away_team_name AS name, away_team_id AS id FROM matches WHERE league_id = ?
+     )`,
+    [leagueId, leagueId],
+  );
+}
+
+/**
+ * Yanlislikla "yabanci" kimlikle (orn. API'nin kendi takim id'si) yazilmis satirlari
+ * dogru (dosya-kaynakli) kimlige tasir — bkz. syncFileLeagueGap'teki aciklama. `idMap`:
+ * yanlis id -> dogru {id, name}.
+ */
+export async function reconcileForeignTeamIds(
+  leagueId: number,
+  idMap: Map<string, { id: string; name: string }>,
+): Promise<void> {
+  if (idMap.size === 0) return;
+  const db = await getDb();
+  await db.withTransactionAsync(async () => {
+    for (const [wrongId, correct] of idMap) {
+      await db.runAsync(
+        `UPDATE matches SET home_team_id = ?, home_team_name = ? WHERE league_id = ? AND home_team_id = ?`,
+        [correct.id, correct.name, leagueId, wrongId],
+      );
+      await db.runAsync(
+        `UPDATE matches SET away_team_id = ?, away_team_name = ? WHERE league_id = ? AND away_team_id = ?`,
+        [correct.id, correct.name, leagueId, wrongId],
+      );
+    }
+  });
 }
 
 export async function getMatchesForLeagueSeason(
@@ -299,6 +365,87 @@ export async function finishQueueItem(
   );
 }
 
+/** Gecici baglanti hatasi: deneme SAYILMADAN kendi sirasinin sonuna alinir (alinan kisim korunur). */
+export async function deferQueueItem(
+  item: QueueRow,
+  result: { htDone: boolean; oddsDone: boolean },
+): Promise<void> {
+  const db = await getDb();
+  // Oncelikli oge (negatif sira) diger onceliklilerin arkasina gecer ama normal kuyrugun onunde kalir.
+  const next = item.enqueued_at < 0 ? Date.now() - PRIORITY_DEFER_OFFSET : Date.now();
+  await db.runAsync(
+    `UPDATE sync_queue SET needs_ht = ?, needs_odds = ?, enqueued_at = ? WHERE match_id = ?`,
+    [result.htDone ? 0 : 1, result.oddsDone ? 0 : 1, next, item.match_id],
+  );
+}
+
+// ---------------------------------------------------------------------------
+// "Guncelle" dugmesi (bkz. services/globalUpdate.ts)
+// ---------------------------------------------------------------------------
+// Kuyruk `enqueued_at` sirasiyla islenir. Oncelikli ogelerin sirasi NEGATIFTIR:
+// -(mac saati), yani en yeni mac en one gecer; boylece eski yigilmayi beklemez.
+
+/** Date.now() bundan kucuktur: ertelenen oncelikli oge negatif kalir. */
+const PRIORITY_DEFER_OFFSET = 3_000_000_000_000;
+
+/** Ligin bu sezon `since` (YYYY-MM-DD) tarihinden itibaren DB'deki bitmis maclari. */
+export async function getStoredMatchesSince(
+  leagueId: number,
+  season: number,
+  since: string,
+): Promise<StoredMatch[]> {
+  const db = await getDb();
+  return db.getAllAsync<StoredMatch>(
+    `SELECT id, utc_date, home_team_id, away_team_id, ht_home, ht_fetched_at, odds_json, odds_fetched_at
+     FROM matches WHERE league_id = ? AND season = ? AND status = 'finished' AND utc_date >= ?`,
+    [leagueId, season, since],
+  );
+}
+
+/** DB'deki maclardan bu sezonun API sezon id'si (bilinmiyorsa null). */
+export async function getSeasonApiId(
+  leagueId: number,
+  season: number,
+  competitionId: string,
+): Promise<string | null> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ season_id: string }>(
+    `SELECT season_id FROM matches
+     WHERE league_id = ? AND season = ? AND competition_id = ? AND season_id IS NOT NULL
+     ORDER BY utc_date DESC LIMIT 1`,
+    [leagueId, season, competitionId],
+  );
+  return row?.season_id ?? null;
+}
+
+export async function enqueueNeeds(needs: DataNeed[]): Promise<void> {
+  if (needs.length === 0) return;
+  const db = await getDb();
+  const now = Date.now();
+  for (const n of needs) {
+    // Oncelikli: zaten kuyruktaysa one tasinir ve deneme sayaci sifirlanir.
+    const onConflict = n.urgent
+      ? `DO UPDATE SET needs_ht = excluded.needs_ht, needs_odds = excluded.needs_odds,
+           attempts = 0, enqueued_at = excluded.enqueued_at, api_id = excluded.api_id`
+      : `DO NOTHING`;
+    await db.runAsync(
+      `INSERT INTO sync_queue (match_id, needs_ht, needs_odds, attempts, enqueued_at, api_id)
+       VALUES (?, ?, ?, 0, ?, ?)
+       ON CONFLICT(match_id) ${onConflict}`,
+      [n.matchId, n.needsHt ? 1 : 0, n.needsOdds ? 1 : 0, n.urgent ? -Date.parse(n.utcDate) : now, n.apiId],
+    );
+  }
+}
+
+/** Kuyrukta bekleyen oncelikli (son gunlerin) mac sayisi. */
+export async function getPriorityQueueCount(): Promise<number> {
+  const db = await getDb();
+  const row = await db.getFirstAsync<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM sync_queue WHERE enqueued_at < 0`,
+  );
+  return row?.c ?? 0;
+}
+
 export async function updateHt(
   matchId: string,
   htHome: number | null,
@@ -388,6 +535,13 @@ export function rowToFixture(
       extratime: null,
       penalty: null,
     },
+    // Rozet (HtFtBadge) bu alana bakiyor — eskiden hic set edilmiyordu, bu yuzden
+    // rowToFixture'i dogrudan kullanan ekranlarda (Arayis, Takim Maclari) IY/MS
+    // rozeti HICBIR zaman gorunmuyordu (1/2, 2/1 dahil, hepsi icin).
+    htFtResult: getHtFtOutcome(
+      { home: row.ht_home, away: row.ht_away },
+      { home: row.ft_home, away: row.ft_away },
+    ),
     odds,
   };
 }

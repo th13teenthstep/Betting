@@ -7,8 +7,9 @@ import {
   getQueuedFileMatchIds,
 } from '../db/matchesRepo';
 import { ensureDrainRunning } from '../db/syncEngine';
-import { matchTeamName } from '../utils/teamMatch';
-import { apiGet } from './thestatsapi';
+import { createTeamMatcher } from '../utils/teamMatch';
+import { trackBackgroundWork } from './backgroundWork';
+import { apiGet, retryTransient } from './thestatsapi';
 import type { TsaMatch, TsaPaginated, TsaSeason } from '../types/thestatsapi';
 
 const COMPETITIONS = apiCompetitionsJson as Record<string, string>;
@@ -67,10 +68,12 @@ export async function enrichAllLeagues(
   gaps: LeagueGap[],
   onProgress?: (done: number, total: number, current: LeagueGap) => void,
 ): Promise<void> {
-  for (let i = 0; i < gaps.length; i++) {
-    onProgress?.(i, gaps.length, gaps[i]);
-    await enrichLeagueCurrentSeason(gaps[i].leagueId);
-  }
+  await trackBackgroundWork(async () => {
+    for (let i = 0; i < gaps.length; i++) {
+      onProgress?.(i, gaps.length, gaps[i]);
+      await enrichLeagueCurrentSeason(gaps[i].leagueId);
+    }
+  });
 }
 
 const inFlight = new Map<number, Promise<void>>();
@@ -84,7 +87,7 @@ export function enrichLeagueCurrentSeason(leagueId: number): Promise<void> {
   if (!needsFileEnrichment(leagueId)) return Promise.resolve();
   const running = inFlight.get(leagueId);
   if (running) return running;
-  const p = run(leagueId).finally(() => inFlight.delete(leagueId));
+  const p = trackBackgroundWork(() => run(leagueId)).finally(() => inFlight.delete(leagueId));
   inFlight.set(leagueId, p);
   return p;
 }
@@ -104,46 +107,53 @@ async function run(leagueId: number): Promise<void> {
   }
 
   const competitionId = COMPETITIONS[String(leagueId)];
-  const seasons = await apiGet<{ data: TsaSeason[] }>(
-    `/football/competitions/${competitionId}/seasons`,
+  const seasons = await retryTransient(() =>
+    apiGet<{ data: TsaSeason[] }>(`/football/competitions/${competitionId}/seasons`),
   );
   const apiSeason = seasons.data.find((s) => s.start_year === season);
   if (!apiSeason) throw new Error(`API'de ${season} sezonu bulunamadı.`);
 
   const apiMatches: TsaMatch[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const res = await apiGet<TsaPaginated<TsaMatch>>('/football/matches', {
-      competition_id: competitionId,
-      season_id: apiSeason.id,
-      status: 'finished',
-      per_page: PER_PAGE,
-      page,
-    });
+    const res = await retryTransient(() =>
+      apiGet<TsaPaginated<TsaMatch>>('/football/matches', {
+        competition_id: competitionId,
+        season_id: apiSeason.id,
+        status: 'finished',
+        per_page: PER_PAGE,
+        page,
+      }),
+    );
     apiMatches.push(...res.data);
     if (page >= res.meta.total_pages) break;
   }
 
-  // API takim adi -> DB takim adi (her ad icin bir kez hesaplanir)
+  // API takim adi -> DB takim adi
   const dbNames = [...new Set(pending.flatMap((m) => [m.home_team_name, m.away_team_name]))];
-  const nameCache = new Map<string, string | null>();
-  const toDbName = (apiName: string): string | null => {
-    if (!nameCache.has(apiName)) nameCache.set(apiName, matchTeamName(apiName, dbNames, leagueId));
-    return nameCache.get(apiName) ?? null;
-  };
+  const toDbName = createTeamMatcher(dbNames, leagueId);
+
+  // API maclari "ev|deplasman" ciftine gore BIR KEZ gruplanir: her DB satiri tum API listesini
+  // taramasin (yuzlerce x yuzlerce Date.parse ekrani donduruyordu).
+  const byPair = new Map<string, { id: string; time: number }[]>();
+  for (const m of apiMatches) {
+    const key = `${toDbName(m.home_team.name)}|${toDbName(m.away_team.name)}`;
+    const list = byPair.get(key);
+    const entry = { id: m.id, time: Date.parse(m.utc_date) };
+    if (list) list.push(entry);
+    else byPair.set(key, [entry]);
+  }
 
   const used = new Set<string>();
   const items: { id: string; apiId: string; needsHt: boolean; needsOdds: boolean }[] = [];
   for (const row of pending) {
     const t = Date.parse(row.utc_date);
-    const best = apiMatches
-      .filter(
-        (m) =>
-          !used.has(m.id) &&
-          Math.abs(Date.parse(m.utc_date) - t) <= DATE_TOLERANCE_MS &&
-          toDbName(m.home_team.name) === row.home_team_name &&
-          toDbName(m.away_team.name) === row.away_team_name,
-      )
-      .sort((a, b) => Math.abs(Date.parse(a.utc_date) - t) - Math.abs(Date.parse(b.utc_date) - t))[0];
+    // Ayni ciftin tolerans icindeki, kullanilmamis ve tarihi en yakin maci.
+    let best: { id: string; time: number } | undefined;
+    for (const c of byPair.get(`${row.home_team_name}|${row.away_team_name}`) ?? []) {
+      const diff = Math.abs(c.time - t);
+      if (used.has(c.id) || !(diff <= DATE_TOLERANCE_MS)) continue;
+      if (!best || diff < Math.abs(best.time - t)) best = c;
+    }
     if (!best) continue;
     used.add(best.id);
     items.push({ id: row.id, apiId: best.id, needsHt: row.needsHt, needsOdds: row.needsOdds });
