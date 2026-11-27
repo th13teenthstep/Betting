@@ -37,9 +37,9 @@ yarn-error.*
 # typescript
 *.tsbuildinfo
 
-# generated native folders
+# native folders (android kaynak kodlari repoda; imza anahtari repoya GIRMEZ)
+*.keystore
 /ios
-/android
 
 # importFootballData.js calisma kopyasi — kaynagi ~/Desktop/MatchResults,
 # repoya gerek yok. Uygulamaya gomulen snapshot assets/betting.db'dir.
